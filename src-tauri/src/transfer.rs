@@ -171,3 +171,39 @@ impl Session {
         Ok(())
     }
 }
+async fn timed<T>(f: impl std::future::Future<Output = io::Result<T>>) -> io::Result<T> {
+    timeout(Duration::from_secs(30), f)
+        .await
+        .map_err(|_| Error::other("Connection timed out"))?
+}
+type Control = BufReader<TcpStream>;
+async fn line(c: &mut Control) -> io::Result<String> {
+    let mut s = String::new();
+    timed(c.take(4096).read_line(&mut s)).await?;
+    if !s.ends_with('\n') {
+        return Err(Error::other("Connection closed or line too long"));
+    }
+    Ok(s.trim_end().into())
+}
+async fn reply(c: &mut Control, msg: &str) -> io::Result<()> {
+    timed(c.get_mut().write_all(format!("{msg}\r\n").as_bytes())).await
+}
+async fn pump(
+    mut from: impl tokio::io::AsyncRead + Unpin,
+    mut to: impl tokio::io::AsyncWrite + Unpin,
+    size: u64,
+    p: &Progress,
+) -> io::Result<()> {
+    let mut buf = vec![0u8; 65536];
+    let mut left = size;
+    while left > 0 {
+        let n = timed(from.read(&mut buf[..left.min(65536) as usize])).await?;
+        if n == 0 {
+            return Err(Error::other("Transfer ended early"));
+        }
+        timed(to.write_all(&buf[..n])).await?;
+        left -= n as u64;
+        p.lock().unwrap().bytes += n as u64;
+    }
+    timed(to.flush()).await
+}
