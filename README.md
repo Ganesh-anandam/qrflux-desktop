@@ -1,25 +1,27 @@
 # QRFlux Desktop
 
-A Windows companion for [QRFlux Android](https://github.com/Ganesh-anandam/qrflux). This is a development scaffold. The file picker builds a local queue and does not upload files. Pairing and file transfer are not implemented.
+Windows companion for [QRFlux Android](https://github.com/Ganesh-anandam/qrflux). Development preview built with Rust, Tauri 2, Tokio, React and TypeScript. Transfers run directly on a private IPv4 network. No account, relay or internet connection is needed for pairing or file data.
+
+## Try it on a trusted network
+
+Use the native desktop build and your phone on the same home Wi-Fi or private hotspot. Start with a disposable text file. Keep QRFlux open on both devices. Check that their clocks agree.
+
+- **PC → Android** — On desktop choose Send, select the PC's Wi-Fi IPv4 address and pick files. Open Receive on Android, scan the desktop QR and compare the six digits before continuing. Pair within ten minutes. Windows may prompt for network access. Only allow the app on a trusted private network.
+- **Android → PC** — On Android choose Send and select files. On desktop choose Receive, scan the phone's QR with the webcam or open a PNG/JPEG of it locally. Compare the digits, device address and filenames. Pick a destination folder. A successful batch is saved in a new QRFlux- subfolder.
+- **Troubleshooting** — Avoid VPN addresses, guest networks and access points with client isolation. Check private network firewall permissions for the app (TCP 2121 plus passive data sockets). Never forward these ports to the internet. For a dense QR, try fewer files. After disconnecting, start a new session.
+
+## Limits and privacy
+
+Android v1 uses unencrypted FTP. The QR contains temporary credentials. Keep it private. The Android sender in the inspected source accepts login without validating the password. Use only a trusted network and avoid sensitive files. A matching display code alone does not provide encryption or authenticated integrity.
+
+The desktop sender serves only selected file handles to a single authenticated client. No folder browsing or uploads. The receiver checks names and lengths and uses a new temporary directory until the batch finishes. No resume, encrypted transport or checksum exchange. Successful batches record time, file count and byte count locally in SQLite. Device testing is still required for webcam permissions, Windows firewall and Android storage.
 
 ## Cloud development
 
-1. Check your personal [billing usage](https://github.com/settings/billing/usage) and [budgets](https://github.com/settings/billing/budgets). Only proceed if Codespaces compute and storage are covered by remaining included usage and overages are blocked. Do not enable paid usage.
-2. In this repository choose Code → Codespaces → New with options. Choose the smallest 2-core machine and the main branch. Do not enable prebuilds.
-3. Wait for the dev container setup to finish. Run `npm run dev` and open port 1420 in the Ports panel. Keep the port private. Use sample files, never sensitive data or a live pairing code.
-4. Run `npm run build` and `cargo test --manifest-path src-tauri/Cargo.toml`. The browser does not run native Tauri commands.
-5. Push your changes, stop the codespace when idle and delete it when done. Stopped environments still consume storage.
+Check [usage](https://github.com/settings/billing/usage) and [budgets](https://github.com/settings/billing/budgets) before starting a two-core Codespace. Keep paid overages disabled. Stop when idle. Stopped workspaces still use storage.
 
-## Cloud checks
+Run `npm ci`, `npm run tauri -- icon app-icon.svg`, `npm run build`, `node --test qr.test.mjs` and `cargo test --locked --manifest-path src-tauri/Cargo.toml`. The browser preview (`npm run dev`, private port 1420) cannot access the native transfer engine or your home LAN.
 
-[GitHub Actions](https://github.com/Ganesh-anandam/qrflux-desktop/actions) uses standard hosted runners in this public repository. No larger runners, paid services, uploaded artifacts or deployment secrets are configured. Windows checks compile the React UI, test Rust and build an unsigned debug NSIS installer. The installer is checked on the runner and discarded. A public release is a separate decision.
+For the optional Linux interoperability test, install Dart in the development environment and run `bash interop/test.sh /path/to/qrflux` with a trusted Android checkout. This copies the Dart server into a temporary directory with loopback binding and uses ftpconnect 3.0.0 for the Android receiver. Only generated files are exchanged. Reference Android revision [10d145a](https://github.com/Ganesh-anandam/qrflux/commit/10d145a651e6399f6af4fb2283e8c878aecdd1e5).
 
-## Desktop scope
-
-- React and TypeScript provide the selection queue and an optional native engine check.
-- Tauri 2 runs the Windows shell. Tokio runs a blocking SQLite initialization off the UI thread.
-- The local SQLite schema only stores aggregate transfer history. No transfers are recorded by this preview.
-- The synthetic fixture uses the metadata shape from QRFlux's `bin/server.dart`. The parser checks version, expiry, protocol, port and byte totals. This is not an authentication or networking implementation.
-- Next steps are session pairing, transport security review, cancellation and a real Android/Windows test on the same Wi-Fi. Do not expose FTP through a public forwarded port.
-
-No laptop compiler installation is required for this workflow.
+[Windows CI](https://github.com/Ganesh-anandam/qrflux-desktop/actions) checks an unsigned NSIS debug installer on a standard public runner. No persistent build uploads or public release are configured. To package on a Windows build machine with Tauri prerequisites, run `npm run tauri -- build --bundles nsis` after installing dependencies and generating the icon.
