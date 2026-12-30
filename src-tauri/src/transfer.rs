@@ -342,3 +342,65 @@ pub async fn serve(
     Ok(())
 }
 
+async fn expect(c: &mut Control, codes: &[&str]) -> io::Result<String> {
+    let s = line(c).await?;
+    if codes.iter().any(|code| s.starts_with(code)) {
+        Ok(s)
+    } else {
+        Err(Error::other(
+            "Phone declined the request. Check pairing and retry.",
+        ))
+    }
+}
+fn passive_port(msg: &str) -> io::Result<u16> {
+    let fields = msg
+        .split_once('(')
+        .and_then(|(_, s)| s.split_once(')'))
+        .map(|(s, _)| s)
+        .unwrap_or("");
+    let bytes: Vec<_> = fields
+        .split(',')
+        .filter_map(|n| n.trim().parse::<u8>().ok())
+        .collect();
+    if let [_, _, _, _, hi, lo] = bytes.as_slice() {
+        let port = u16::from_be_bytes([*hi, *lo]);
+        if port >= 1024 {
+            return Ok(port);
+        }
+    }
+    Err(Error::other("Invalid data port"))
+}
+pub async fn receive(s: &Session, base: &Path, p: Progress) -> io::Result<PathBuf> {
+    if now() >= s.exp {
+        return Err(Error::other("QR expired"));
+    }
+    let mut c = BufReader::new(timed(TcpStream::connect((s.host, s.port))).await?);
+    expect(&mut c, &["220 "]).await?;
+    reply(&mut c, &format!("USER {}", s.user)).await?;
+    expect(&mut c, &["331 "]).await?;
+    reply(&mut c, &format!("PASS {}", s.pass)).await?;
+    expect(&mut c, &["230 "]).await?;
+    reply(&mut c, "TYPE I").await?;
+    expect(&mut c, &["200 "]).await?;
+    let dest = tempfile::Builder::new()
+        .prefix("QRFlux-")
+        .tempdir_in(base)?;
+    for f in &s.files {
+        p.lock().unwrap().message = format!("Receiving {}", f.name);
+        reply(&mut c, "PASV").await?;
+        let port = passive_port(&expect(&mut c, &["227 "]).await?)?;
+        // Only the QR host may supply data, irrespective of the address in the PASV response.
+        let mut d = timed(TcpStream::connect((s.host, port))).await?;
+        reply(&mut c, &format!("RETR {}", f.name)).await?;
+        expect(&mut c, &["150 ", "125 "]).await?;
+        let mut out = tokio::fs::File::create_new(dest.path().join(&f.name)).await?;
+        pump(&mut d, &mut out, f.size, &p).await?;
+        if timed(d.read(&mut [0u8; 1])).await? != 0 {
+            return Err(Error::other("Size exceeds QR metadata"));
+        }
+        expect(&mut c, &["226 "]).await?;
+    }
+    let _ = reply(&mut c, "QUIT").await;
+    Ok(dest.keep())
+}
+
