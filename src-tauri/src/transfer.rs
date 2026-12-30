@@ -477,3 +477,82 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+mod android_interop {
+    use super::*;
+    use std::process::{Command, Stdio};
+    #[tokio::test]
+    #[ignore = "Requires the Android Dart fixture in QRFLUX_INTEROP"]
+    async fn android_in_both_directions() {
+        let root = std::env::var("QRFLUX_INTEROP").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [
+            dir.path().join("sample file.txt"),
+            dir.path().join("photo.png"),
+        ];
+        std::fs::write(&paths[0], b"hello").unwrap();
+        std::fs::write(&paths[1], vec![67; 170000]).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut s = Session::create(
+            Ipv4Addr::new(192, 168, 1, 1),
+            l.local_addr().unwrap().port(),
+            &paths,
+        )
+        .unwrap();
+        s.host = Ipv4Addr::LOCALHOST;
+        let start = |mode: &str| {
+            let mut child = Command::new("dart")
+                .current_dir(&root)
+                .arg("check.dart")
+                .arg(mode)
+                .arg(dir.path())
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            serde_json::to_writer(child.stdin.take().unwrap(), &s).unwrap();
+            child
+        };
+        let mut files = vec![];
+        for path in &paths {
+            files.push(tokio::fs::File::open(path).await.unwrap())
+        }
+        let mut client = start("get");
+        let sent = timeout(
+            Duration::from_secs(25),
+            serve(l, &s, files, Progress::default()),
+        )
+        .await;
+        if !matches!(sent, Ok(Ok(()))) {
+            let _ = client.kill();
+        }
+        assert!(client.wait().unwrap().success(), "{sent:?}");
+        sent.unwrap().unwrap();
+        for path in &paths {
+            assert_eq!(
+                std::fs::read(path).unwrap(),
+                std::fs::read(dir.path().join(format!(
+                    "out-{}",
+                    path.file_name().unwrap().to_str().unwrap()
+                )))
+                .unwrap()
+            )
+        }
+        let mut server = start("send");
+        for _ in 0..100 {
+            if dir.path().join("ready").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let received = receive(&s, dir.path(), Progress::default()).await;
+        let _ = server.kill();
+        let _ = server.wait();
+        let folder = received.unwrap();
+        for path in paths {
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                std::fs::read(folder.join(path.file_name().unwrap())).unwrap()
+            )
+        }
+    }
+}
