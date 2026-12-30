@@ -11,4 +11,8 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
-tokio = { version = "1", features = ["sync", "rt"] }
+tokio = { version = "1", features = ["sync", "rt", "net", "io-util", "time", "fs", "macros"] }
+uuid = { version = "1", features = ["v4"] }
+if-addrs = "0.14"
+rfd = "0.15"
+tempfile = "3"
