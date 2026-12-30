@@ -1,0 +1,1 @@
+{"v":1,"proto":"ftp","host":"127.0.0.1","port":2121,"exp":200,"files":[{"name":"sample.txt","size":500},{"name":"note.txt","size":700}],"total":1200}
