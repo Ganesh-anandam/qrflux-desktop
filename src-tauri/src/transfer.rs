@@ -207,3 +207,138 @@ async fn pump(
     }
     timed(to.flush()).await
 }
+pub async fn serve(
+    listener: TcpListener,
+    s: &Session,
+    files: Vec<tokio::fs::File>,
+    p: Progress,
+) -> io::Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(s.exp.saturating_sub(now()));
+    let mut c=tokio::time::timeout_at(deadline,async{
+        loop {
+            let (socket,peer)=listener.accept().await?;
+            if !matches!(peer.ip(),std::net::IpAddr::V4(ip) if ip.is_private()||cfg!(test)&&ip.is_loopback()){continue}
+            let mut c=BufReader::new(socket);
+            let auth=async {
+                reply(&mut c,"220 QRFlux ready").await?;
+                let mut user=false;
+                for _ in 0..8 {
+                    let cmd=line(&mut c).await?;
+                    match cmd.split_once(' '){
+                        Some(("USER",u))=>{user=u==s.user;reply(&mut c,"331 Password required").await?;}
+                        Some(("PASS",pw)) if user && pw==s.pass=>{reply(&mut c,"230 Logged in").await?;return Ok::<_,Error>(())}
+                        Some(("PASS",_))=>{reply(&mut c,"530 Login failed").await?;break}
+                        _=>reply(&mut c,"502 Not supported").await?,
+                    }
+                }
+                Err(Error::other("Not authenticated"))
+            };
+            if matches!(timeout(Duration::from_secs(10),auth).await,Ok(Ok(()))){return Ok::<_,Error>(c)}
+        }
+    }).await.map_err(|_|Error::other("QR expired"))??;
+    drop(listener);
+    let ip = c.get_ref().local_addr()?.ip();
+    let peer = c.get_ref().peer_addr()?.ip();
+    let mut data = None;
+    let mut files: Vec<_> = files.into_iter().map(Some).collect();
+    loop {
+        let cmd = line(&mut c).await?;
+        let (verb, arg) = cmd.split_once(' ').unwrap_or((&cmd, ""));
+        let entry = s
+            .files
+            .iter()
+            .position(|f| f.name == arg.trim_start_matches('/'));
+        match verb {
+            "PASV" | "EPSV" => {
+                let l = TcpListener::bind((ip, 0)).await?;
+                let port = l.local_addr()?.port();
+                let msg = if verb == "PASV" {
+                    format!(
+                        "227 Entering Passive Mode ({},{},{})",
+                        ip.to_string().replace('.', ","),
+                        port / 256,
+                        port % 256
+                    )
+                } else {
+                    format!("229 Entering Extended Passive Mode (|||{port}|)")
+                };
+                data = Some(l);
+                reply(&mut c, &msg).await?
+            }
+            "RETR" | "LIST" | "NLST" => {
+                let Some(l) = data.take() else {
+                    reply(&mut c, "425 Use PASV").await?;
+                    continue;
+                };
+                if verb == "RETR" && !entry.is_some_and(|i| files[i].is_some()) {
+                    reply(&mut c, "550 Not shared").await?;
+                    continue;
+                }
+                reply(&mut c, "150 Opening data channel").await?;
+                let (mut d, remote) = timed(l.accept()).await?;
+                if remote.ip() != peer {
+                    return Err(Error::other("Data peer mismatch"));
+                }
+                if verb == "RETR" {
+                    let i = entry.unwrap();
+                    p.lock().unwrap().message = format!("Sending {}", s.files[i].name);
+                    pump(files[i].take().unwrap(), &mut d, s.files[i].size, &p).await?;
+                } else {
+                    for f in &s.files {
+                        let row = if verb == "LIST" {
+                            format!(
+                                "-rw-r--r-- 1 owner group {} Jan 01 00:00 {}\r\n",
+                                f.size, f.name
+                            )
+                        } else {
+                            format!("{}\r\n", f.name)
+                        };
+                        timed(d.write_all(row.as_bytes())).await?;
+                    }
+                }
+                d.shutdown().await?;
+                drop(d);
+                reply(&mut c, "226 Transfer complete").await?;
+                if files.iter().all(Option::is_none) {
+                    break;
+                }
+            }
+            "SIZE" => {
+                if let Some(i) = entry {
+                    reply(&mut c, &format!("213 {}", s.files[i].size)).await?
+                } else {
+                    reply(&mut c, "550 Not shared").await?
+                }
+            }
+            "PWD" => reply(&mut c, "257 \"/\"").await?,
+            "TYPE" | "NOOP" | "OPTS" => reply(&mut c, "200 OK").await?,
+            "CWD" | "CDUP" => reply(&mut c, "250 OK").await?,
+            "SYST" => reply(&mut c, "215 UNIX Type: L8").await?,
+            "FEAT" => reply(&mut c, "211-Features:\r\n UTF8\r\n SIZE\r\n211 End").await?,
+            "QUIT" => {
+                reply(&mut c, "221 Bye").await?;
+                return Err(Error::other("Receiver disconnected"));
+            }
+            _ => reply(&mut c, "502 Not supported").await?,
+        }
+    }
+    // Some Android clients query the size after the download, before QUIT.
+    p.lock().unwrap().message = "Finishing transfer".into();
+    let _ = timeout(Duration::from_secs(3), async {
+        while let Ok(cmd) = line(&mut c).await {
+            if cmd == "QUIT" {
+                reply(&mut c, "221 Bye").await?;
+                break;
+            }
+            if let Some(f) = s.files.iter().find(|f| cmd == format!("SIZE {}", f.name)) {
+                reply(&mut c, &format!("213 {}", f.size)).await?
+            } else {
+                reply(&mut c, "200 OK").await?
+            }
+        }
+        Ok::<_, Error>(())
+    })
+    .await;
+    Ok(())
+}
+
