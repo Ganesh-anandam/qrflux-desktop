@@ -28,6 +28,7 @@ jobs:
         run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
       - run: npm run tauri -- icon app-icon.svg
       - run: npm run build
+      - run: node --test qr.test.mjs
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Package Windows installer
         run: npm run tauri -- build --debug --bundles nsis
