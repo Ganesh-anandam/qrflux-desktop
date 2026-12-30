@@ -404,3 +404,76 @@ pub async fn receive(s: &Session, base: &Path, p: Progress) -> io::Result<PathBu
     Ok(dest.keep())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn android_payload_and_filename_checks() {
+        let raw = serde_json::json!({"v":1,"proto":"ftp","host":"192.168.1.88","port":2121,"exp":now()+60,"user":"user_1","pass":"test-only","code":"123 456","files":[{"name":"notes.txt","id":"1","size":5,"category":"document","mimeType":"text/plain"}],"total":5});
+        assert!(Session::parse(&raw.to_string()).is_ok());
+        for name in [
+            "../evil",
+            "a\\b",
+            "CON.txt",
+            "data:stream",
+            "a\r\nb",
+            "file.",
+        ] {
+            assert!(!safe(name))
+        }
+        for (field, val) in [
+            ("host", serde_json::json!("8.8.8.8")),
+            ("exp", 0.into()),
+            ("total", 1.into()),
+            ("user", "test\r\n".into()),
+        ] {
+            let mut bad = raw.clone();
+            bad[field] = val;
+            assert!(Session::parse(&bad.to_string()).is_err());
+        }
+    }
+    #[tokio::test]
+    async fn offline_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = vec![
+            dir.path().join("first file.txt"),
+            dir.path().join("photo.png"),
+            dir.path().join("empty.txt"),
+        ];
+        for (path, data) in paths
+            .iter()
+            .zip([b"hello".to_vec(), vec![7; 150000], vec![]])
+        {
+            std::fs::write(path, data).unwrap()
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut s = Session::create(
+            Ipv4Addr::new(192, 168, 1, 4),
+            listener.local_addr().unwrap().port(),
+            &paths,
+        )
+        .unwrap();
+        s.host = Ipv4Addr::LOCALHOST;
+        let mut files = vec![];
+        for path in &paths {
+            files.push(tokio::fs::File::open(path).await.unwrap())
+        }
+        let send = serve(listener, &s, files, Progress::default());
+        let recv = async {
+            let mut bad = s.clone();
+            bad.pass = "wrong".into();
+            assert!(receive(&bad, dir.path(), Progress::default())
+                .await
+                .is_err());
+            receive(&s, dir.path(), Progress::default()).await.unwrap()
+        };
+        let (result, folder) = tokio::join!(send, recv);
+        result.unwrap();
+        for path in paths {
+            assert_eq!(
+                std::fs::read(folder.join(path.file_name().unwrap())).unwrap(),
+                std::fs::read(path).unwrap()
+            )
+        }
+    }
+}
